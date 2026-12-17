@@ -37,7 +37,12 @@ import {
   callMcpTool,
   callStandaloneGitHubTool,
   buildBuiltInGitHubTools,
-  rebuildMcpToolRegistry
+  rebuildMcpToolRegistry,
+  getExportedMcpResources,
+  getExportedMcpResourceTemplates,
+  getExportedMcpPrompts,
+  readMcpResource,
+  getMcpPrompt
 } from "./src/mcp.js";
 import {
   loadOAuthStateFromStorage,
@@ -167,7 +172,11 @@ async function handleMcpMessage(message, serverFilter, reqUrl, clientIp) {
       id,
       result: {
         protocolVersion,
-        capabilities: { tools: { listChanged: false } },
+        capabilities: {
+          tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+          prompts: { listChanged: false }
+        },
         serverInfo: { name: `mcp-ai-${serverFilter || "hub"}`, version: "1.0.0" }
       }
     };
@@ -203,9 +212,65 @@ async function handleMcpMessage(message, serverFilter, reqUrl, clientIp) {
     }
   }
 
-  if (method === "resources/list") return { jsonrpc: "2.0", id, result: { resources: [] } };
-  if (method === "resources/templates/list") return { jsonrpc: "2.0", id, result: { resourceTemplates: [] } };
-  if (method === "prompts/list") return { jsonrpc: "2.0", id, result: { prompts: [] } };
+  if (method === "resources/list") {
+    await syncMcpServers(serverFilter);
+    const resources = getExportedMcpResources(serverFilter).map(({ uri, name, description, mimeType, annotations }) => ({
+      uri,
+      name,
+      ...(description ? { description } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      ...(annotations ? { annotations } : {})
+    }));
+    addDebugLog("MCP_LIST", `返回 ${resources.length} 个 MCP 资源`, {
+      path: reqUrl.pathname, serverFilter: serverFilter || "全部服务", resources: resources.map((item) => item.uri)
+    });
+    return { jsonrpc: "2.0", id, result: { resources } };
+  }
+  if (method === "resources/templates/list") {
+    await syncMcpServers(serverFilter);
+    const resourceTemplates = getExportedMcpResourceTemplates(serverFilter).map(({ uriTemplate, name, description, mimeType, annotations }) => ({
+      uriTemplate,
+      name,
+      ...(description ? { description } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      ...(annotations ? { annotations } : {})
+    }));
+    return { jsonrpc: "2.0", id, result: { resourceTemplates } };
+  }
+  if (method === "resources/read") {
+    await syncMcpServers(serverFilter);
+    try {
+      const result = await readMcpResource(params?.uri, serverFilter);
+      return { jsonrpc: "2.0", id, result };
+    } catch (error) {
+      const code = Number.isInteger(error?.rpcCode) ? error.rpcCode : -32603;
+      const detail = error instanceof Error ? error.message : String(error);
+      return { jsonrpc: "2.0", id, error: { code, message: detail } };
+    }
+  }
+  if (method === "prompts/list") {
+    await syncMcpServers(serverFilter);
+    const prompts = getExportedMcpPrompts(serverFilter).map(({ name, description, arguments: promptArgs }) => ({
+      name,
+      ...(description ? { description } : {}),
+      ...(Array.isArray(promptArgs) ? { arguments: promptArgs } : {})
+    }));
+    addDebugLog("MCP_LIST", `返回 ${prompts.length} 个 MCP 模板`, {
+      path: reqUrl.pathname, serverFilter: serverFilter || "全部服务", prompts: prompts.map((item) => item.name)
+    });
+    return { jsonrpc: "2.0", id, result: { prompts } };
+  }
+  if (method === "prompts/get") {
+    await syncMcpServers(serverFilter);
+    try {
+      const result = await getMcpPrompt(params?.name, params?.arguments, serverFilter);
+      return { jsonrpc: "2.0", id, result };
+    } catch (error) {
+      const code = Number.isInteger(error?.rpcCode) ? error.rpcCode : -32603;
+      const detail = error instanceof Error ? error.message : String(error);
+      return { jsonrpc: "2.0", id, error: { code, message: detail } };
+    }
+  }
   return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
 }
 
@@ -426,15 +491,27 @@ const httpServer = http.createServer(async (request, response) => {
       }
       if (request.method === "GET" && reqUrl.pathname === "/api/mcp/servers") {
         sendJson(response, 200, { servers: Array.from(mcpServers.values()).map((server) => ({
-          id: server.id, name: server.name, url: server.url, status: server.status, toolCount: server.toolCount,
-          tools: (server.tools || []).map((tool) => ({ key: tool.key, rawName: tool.rawName, enabled: tool.enabled !== false, isBuiltIn: Boolean(tool.isBuiltIn) }))
+          id: server.id,
+          name: server.name,
+          url: server.url,
+          status: server.status,
+          toolCount: server.toolCount,
+          resourceCount: Number(server.resourceCount ?? server.resources?.length ?? 0),
+          promptCount: Number(server.promptCount ?? server.prompts?.length ?? 0),
+          tools: (server.tools || []).map((tool) => ({ key: tool.key, rawName: tool.rawName, enabled: tool.enabled !== false, isBuiltIn: Boolean(tool.isBuiltIn) })),
+          resources: (server.resources || []).map((res) => ({ uri: res.uri, name: res.name, description: res.description, mimeType: res.mimeType })),
+          prompts: (server.prompts || []).map((prompt) => ({ name: prompt.rawName || prompt.name, description: prompt.description }))
         })) });
         return;
       }
       if (request.method === "POST" && reqUrl.pathname === "/api/mcp/connect") {
         try {
           const server = await connectToMcpServer(await readRequestBody(request));
-          sendJson(response, 200, { toolCount: server.toolCount });
+          sendJson(response, 200, {
+            toolCount: server.toolCount,
+            resourceCount: Number(server.resourceCount || 0),
+            promptCount: Number(server.promptCount || 0)
+          });
         } catch (error) {
           sendJson(response, 400, { error: error.message });
         }
@@ -445,7 +522,13 @@ const httpServer = http.createServer(async (request, response) => {
         try {
           const id = decodeURIComponent(updateMatch[1]);
           const updated = await updateMcpServer({ id, ...(await readRequestBody(request)) });
-          sendJson(response, 200, { success: true, toolCount: updated.toolCount, name: updated.name });
+          sendJson(response, 200, {
+            success: true,
+            toolCount: updated.toolCount,
+            resourceCount: Number(updated.resourceCount || 0),
+            promptCount: Number(updated.promptCount || 0),
+            name: updated.name
+          });
         } catch (error) {
           sendJson(response, 400, { error: error.message });
         }

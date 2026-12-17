@@ -354,6 +354,31 @@
               </div>
             `;
           }).join("");
+          const resourcesHtml = (server.resources || []).length > 0
+            ? `<div style="margin-top:8px;font-size:11px;font-weight:600;color:#475569;">资源 (${server.resources.length})</div>` +
+              server.resources.map((res) => `
+                <div class="tool-row">
+                  <div class="tool-left">
+                    <span class="badge badge-blue">资源</span>
+                    <span class="tool-name" title="${escapeHtml(res.uri)}">${escapeHtml(res.name || res.uri)}</span>
+                  </div>
+                  <span style="font-family:monospace;font-size:11px;color:#64748b;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(res.uri)}">${escapeHtml(res.uri)}</span>
+                </div>
+              `).join("")
+            : "";
+          const promptsHtml = (server.prompts || []).length > 0
+            ? `<div style="margin-top:8px;font-size:11px;font-weight:600;color:#475569;">模板 (${server.prompts.length})</div>` +
+              server.prompts.map((prompt) => `
+                <div class="tool-row">
+                  <div class="tool-left">
+                    <span class="badge badge-gray">模板</span>
+                    <span class="tool-name" title="${escapeHtml(prompt.name)}">${escapeHtml(prompt.name)}</span>
+                  </div>
+                </div>
+              `).join("")
+            : "";
+          const resourceCount = Number(server.resourceCount ?? server.resources?.length ?? 0) || 0;
+          const promptCount = Number(server.promptCount ?? server.prompts?.length ?? 0) || 0;
           const expanded = document.getElementById(`tools-${server.id}`)?.style.display === "block";
           return `
             <div class="server-item ${active ? "" : "disabled"}">
@@ -370,10 +395,10 @@
               </div>
               <div class="server-item-url">${escapeHtml(server.url)}</div>
               <div class="tool-toggle-bar">
-                <span>工具清单 ${Number(server.toolCount) || 0}</span>
+                <span>工具 ${Number(server.toolCount) || 0} · 资源 ${resourceCount} · 模板 ${promptCount}</span>
                 <button class="tool-toggle-btn" data-action="toggle-list" data-id="${escapeHtml(server.id)}" type="button">${expanded ? "点击收起" : "展开查看"}</button>
               </div>
-              <div id="tools-${escapeHtml(server.id)}" class="tools-container" style="display:${expanded ? "block" : "none"};">${tools}</div>
+              <div id="tools-${escapeHtml(server.id)}" class="tools-container" style="display:${expanded ? "block" : "none"};">${tools}${resourcesHtml}${promptsHtml}</div>
             </div>
           `;
         }).join("");
@@ -539,7 +564,11 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
-        connectMessage.textContent = `成功载入 ${data.toolCount} 个工具`;
+        const extras = [
+          data.resourceCount ? `${data.resourceCount} 个资源` : "",
+          data.promptCount ? `${data.promptCount} 个模板` : ""
+        ].filter(Boolean).join("、");
+        connectMessage.textContent = `成功载入 ${data.toolCount} 个工具${extras ? `（${extras}）` : ""}`;
         connectMessage.style.color = "#16a34a";
         document.getElementById("mcp-token").value = "";
         document.getElementById("connect-form").hidden = true;
@@ -618,7 +647,11 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name, url, token })
         });
-        message.textContent = `更新成功，已载入 ${data.toolCount} 个工具`;
+        const extras = [
+          data.resourceCount ? `${data.resourceCount} 个资源` : "",
+          data.promptCount ? `${data.promptCount} 个模板` : ""
+        ].filter(Boolean).join("、");
+        message.textContent = `更新成功，已载入 ${data.toolCount} 个工具${extras ? `（${extras}）` : ""}`;
         message.style.color = "#16a34a";
         await loadServers();
         setTimeout(closeEditModal, 600);
